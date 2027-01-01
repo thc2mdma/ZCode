@@ -1,4 +1,4 @@
-import type { WorkspaceId } from "@zcode/contracts";
+import type { CreateSessionInput, SessionTitleSource, WorkspaceId } from "@zcode/contracts";
 import { buildExecutionStateEntry, readRuntimeExecutionState } from "../execution-state.js";
 import {
   SESSION_ENTRY_TARGET_COMPLETION_VERIFICATION,
@@ -23,7 +23,7 @@ import { titleFromInput, slugify, projectIdFromDirectory } from "../helpers/inde
 import type { AgentRuntimeInternal } from "../internal.js";
 import { buildPersistedConversationInputIntent } from "./input-intent-persistence.js";
 import { recordToolUsageFromEvent } from "./usage-observability.js";
-import { persistRuntimeModelSelection } from "./turn-model.js";
+import { persistRuntimeModelSelection, runtimeModelSelectionEntry } from "./turn-model.js";
 import { writeDynamicWorkflowActivationEntryIfActivated } from "./dynamic-workflow-activation.js";
 import { writeSessionFeaturesEntryAfterFirstPersist } from "../session-features/contract.js";
 import {
@@ -591,15 +591,103 @@ export async function ensureSessionPersisted(
   input: string,
   traceContext: TraceContext,
 ): Promise<void> {
-  if (!this.sessionStore || this.sessionPersisted) return;
+  if (!this.sessionStore || (this.sessionPersisted && (this.turnNumber !== 0 || !input.trim())))
+    return;
   const pending = pendingSessionPersistence.get(this);
   if (pending) return pending;
-  // App sampling 可与首轮任务并发；同一任务创建必须合并，避免重复插入及模型配置覆盖。
-  const created = persistSession
-    .call(this, input, traceContext)
-    .finally(() => pendingSessionPersistence.delete(this));
+  // App sampling 可与首轮任务并发；合并创建或首输入标题写入。
+  const operation = this.sessionPersisted
+    ? seedFirstInputTitle(this, input, traceContext)
+    : persistSession.call(this, input, traceContext);
+  const created = operation.finally(() => pendingSessionPersistence.delete(this));
   pendingSessionPersistence.set(this, created);
   return created;
+}
+
+/** immediate 创建只有占位标题；首条输入沿用正常标题，并保护先前的显式重命名。 */
+async function seedFirstInputTitle(
+  runtime: AgentRuntimeInternal,
+  input: string,
+  traceContext: TraceContext,
+): Promise<void> {
+  if (!input.trim() || !runtime.sessionStore) return;
+  const session = await runtime.sessionStore.getSession(runtime.sessionId);
+  if (session?.titleSource !== "default") return;
+  const title = titleFromInput(input);
+  const updated = await runtime.sessionStore.updateSession({
+    id: runtime.sessionId,
+    expectedTitleSources: ["default"],
+    title,
+    titleSource: "first_input",
+  });
+  if (updated.titleSource !== "first_input" || updated.title !== title) return;
+  await runtime.appendEvent(
+    runtime.createEvent(
+      SessionEventType.SessionTitleUpdated,
+      {
+        previousTitle: session.title,
+        source: "first_input",
+        title,
+      },
+      traceContext,
+    ),
+    traceContext,
+  );
+}
+
+function initialSessionRow(
+  runtime: AgentRuntimeInternal,
+  title: string,
+  titleSource: SessionTitleSource,
+  traceContext: TraceContext,
+): CreateSessionInput {
+  const directory = runtime.workingDirectory;
+  // bootstrap 会用 path.resolve 规范化执行 cwd；过去又把同一个值写入
+  // session.path/directory，导致本地 workspacePath 的末尾 `/` 丢失。冷恢复随后按精确
+  // workspaceKey 查 provider registry 时就会落到另一个身份。持久化必须保留协议入口路径。
+  const persistedWorkspacePath = runtime.config.workspacePath ?? directory;
+  const workspaceIdentity = runtime.config.memory?.workspaceIdentity?.trim();
+  return {
+    id: runtime.sessionId,
+    // 受管 worktree 会话的项目身份映射回源仓库路径（§6.6.3），directory 仍是实际 cwd。
+    projectID: projectIdFromDirectory(runtime.config.projectDirectory ?? directory),
+    ownerProjectPath: runtime.config.projectDirectory ?? directory,
+    // Memory workspaceIdentity 是上游提供的不透明隔离键。这里只做类型品牌化，
+    // 不能调用会改写字符串的 ID 生成器，否则恢复后的 Memory root 会发生漂移。
+    workspaceID: runtime.config.workspaceIdentity ?? (workspaceIdentity as WorkspaceId | undefined),
+    parentID: runtime.config.parentSessionId,
+    traceID: traceContext.traceId,
+    taskType: runtime.config.taskType,
+    slug: slugify(runtime.sessionId),
+    directory: persistedWorkspacePath,
+    path: persistedWorkspacePath,
+    title,
+    titleSource,
+    version: runtime.appVersion,
+    permission: {
+      mode: runtime.config.mode ?? "build",
+    },
+  };
+}
+
+/** 协议返回新 ID 前只提交启动记录；首条输入的标题事件仍由首轮发出。 */
+export async function commitImmediateSession(
+  this: AgentRuntimeInternal,
+  traceContext: TraceContext,
+): Promise<void> {
+  const store = this.sessionStore;
+  if (!store?.commitNewSession)
+    throw new Error("Immediate session creation requires atomic session storage");
+  const selection = this.getSessionModelSelection();
+  const modelEntry = selection && runtimeModelSelectionEntry(this, selection);
+  await store.commitNewSession(
+    initialSessionRow(this, titleFromInput(""), "default", traceContext),
+    [
+      ...(modelEntry ? [modelEntry] : []),
+      buildExecutionStateEntry(this.sessionId, readRuntimeExecutionState(this)),
+    ],
+  );
+  this.sessionPersisted = true;
 }
 
 async function persistSession(
@@ -620,34 +708,10 @@ async function persistSession(
   });
 
   try {
-    const directory = this.workingDirectory;
-    // bootstrap 会用 path.resolve 规范化执行 cwd；过去又把同一个值写入
-    // session.path/directory，导致本地 workspacePath 的末尾 `/` 丢失。冷恢复随后按精确
-    // workspaceKey 查 provider registry 时就会落到另一个身份。持久化必须保留协议入口路径。
-    const persistedWorkspacePath = this.config.workspacePath ?? directory;
     const title = titleFromInput(input);
-    const workspaceIdentity = this.config.memory?.workspaceIdentity?.trim();
-    await this.sessionStore.createSession({
-      id: this.sessionId,
-      // 受管 worktree 会话的项目身份映射回源仓库路径（§6.6.3），directory 仍是实际 cwd。
-      projectID: projectIdFromDirectory(this.config.projectDirectory ?? directory),
-      ownerProjectPath: this.config.projectDirectory ?? directory,
-      // Memory workspaceIdentity 是上游提供的不透明隔离键。这里只做类型品牌化，
-      // 不能调用会改写字符串的 ID 生成器，否则恢复后的 Memory root 会发生漂移。
-      workspaceID: this.config.workspaceIdentity ?? (workspaceIdentity as WorkspaceId | undefined),
-      parentID: this.config.parentSessionId,
-      traceID: traceContext.traceId,
-      taskType: this.config.taskType,
-      slug: slugify(this.sessionId),
-      directory: persistedWorkspacePath,
-      path: persistedWorkspacePath,
-      title,
-      titleSource: "first_input",
-      version: this.appVersion,
-      permission: {
-        mode: this.config.mode ?? "build",
-      },
-    });
+    await this.sessionStore.createSession(
+      initialSessionRow(this, title, "first_input", traceContext),
+    );
     // 初始模型过去只写进首条 user message，没有写稳定的 session selection。
     // 冷恢复从末尾 assistant 反推时只能得到 provider/model，必选 reasoning 会丢失，
     // Subagent 因此在 hydration 前就无法重新创建 Model。会话创建时同步固定完整选型，

@@ -125,6 +125,7 @@ export function createFakeApp(
       hasActiveOrQueuedTurnWork: () => false,
       hasResidencyBlockingWork: () => false,
       hasRunningBackgroundTasks: () => false,
+      commitImmediateSession: async () => {},
       isSessionPersisted: () => false,
       getActiveForegroundExecutionId: () => undefined,
       getSessionModelSelection: () => {

@@ -3,6 +3,7 @@ import {
   SESSION_ENTRY_MODEL_SELECTION,
   type Model,
   type ModelSelection,
+  type SessionEntryInfo,
   type TraceContext,
   type TurnInputIntentMetadata,
 } from "@zcode/contracts";
@@ -187,23 +188,32 @@ export function sameModelSelection(
   );
 }
 
+export function runtimeModelSelectionEntry(
+  runtime: AgentRuntimeInternal,
+  selection: ModelSelection,
+): SessionEntryInfo | undefined {
+  const persistentSelection = selectionForPersistence(runtime, selection);
+  if (!persistentSelection) return undefined;
+  const timestamp = Date.now();
+  return {
+    id: `${runtime.sessionId}:runtime-model-selection`,
+    sessionID: runtime.sessionId,
+    type: SESSION_ENTRY_MODEL_SELECTION,
+    touchSession: false,
+    time: { created: timestamp, updated: timestamp },
+    data: persistentSelection,
+  };
+}
+
 export async function persistRuntimeModelSelection(
   runtime: AgentRuntimeInternal,
   selection: ModelSelection,
 ): Promise<void> {
   if (!runtime.sessionStore?.saveSessionEntry) return;
-  const persistentSelection = selectionForPersistence(runtime, selection);
-  if (!persistentSelection) return;
-  const timestamp = Date.now();
+  const entry = runtimeModelSelectionEntry(runtime, selection);
+  if (!entry) return;
   try {
-    await runtime.sessionStore.saveSessionEntry({
-      id: `${runtime.sessionId}:runtime-model-selection`,
-      sessionID: runtime.sessionId,
-      type: SESSION_ENTRY_MODEL_SELECTION,
-      touchSession: false,
-      time: { created: timestamp, updated: timestamp },
-      data: persistentSelection,
-    });
+    await runtime.sessionStore.saveSessionEntry(entry);
   } catch (error) {
     runtime.logger?.warn("Session model selection persistence failed", {
       error: error instanceof Error ? error.message : String(error),

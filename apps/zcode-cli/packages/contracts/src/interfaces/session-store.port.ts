@@ -1251,6 +1251,11 @@ export interface SessionStorePort {
   unregisterSessionRuntime?(sessionID: SessionId): Promise<void>;
   assertSessionNotDeleting?(sessionID: SessionId): Promise<void>;
   createSession(input: CreateSessionInput): Promise<SessionInfo>;
+  /** 新建协议会话的父记录和首批设置一起提交；已存在（含软删除）的 ID 不得覆盖。 */
+  commitNewSession?(
+    input: CreateSessionInput,
+    entries: readonly SessionEntryInfo[],
+  ): Promise<SessionInfo>;
   /** legacy 兼容原语；V4 stable/compact-edit fork 禁止调用，统一走 commitForkBundle。 */
   createForkedSessionWithMetadata?(
     input: CreateSessionInput,

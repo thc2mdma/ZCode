@@ -777,6 +777,8 @@ export interface ZCodeApp {
        * 不产出 modelChange 聊天通知。用于 turn 级临时切换（应用/还原成对出现）。
        */
       transient?: boolean;
+      /** 创建阶段由父记录事务统一持久化。 */
+      deferPersistence?: boolean;
     },
   ): Promise<{
     model: string;
@@ -784,7 +786,10 @@ export interface ZCodeApp {
     thoughtLevel?: string;
     traceId: TraceContext["traceId"];
   }>;
-  setThoughtLevel(level: string): Promise<{
+  setThoughtLevel(
+    level: string,
+    options?: { deferPersistence?: boolean },
+  ): Promise<{
     previousThoughtLevel?: string;
     thoughtLevel: string;
     traceId: TraceContext["traceId"];

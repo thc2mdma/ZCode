@@ -170,7 +170,7 @@ record/runtime 的异步 owner”：
 
 | 条件                              | 权威来源                                  | 原因                                                                                    |
 | --------------------------------- | ----------------------------------------- | --------------------------------------------------------------------------------------- |
-| 已持久化                          | `record.persistence === "immediate"`      | deferred draft 回收后无法冷恢复                                                         |
+| 已持久化                          | `record.persistence === "immediate"`      | immediate 创建成功时父记录已提交，deferred draft 回收后无法冷恢复                                                         |
 | runtime 无 owned work             | `AgentRuntime.hasResidencyBlockingWork()` | 聚合 active/queued turn、task registry、detached sidecar 和待完成的 memory work         |
 | 无协议收尾 work                   | `record.residencyFinalizationCount === 0` | active lock 必须先释放才能进入 ready，但持久化、快照和广播完成前仍需要原 record/runtime |
 | 无 pending interaction            | `V4InteractionRegistry`                   | permission / AskUserQuestion 等仅在当前进程内存中                                       |
