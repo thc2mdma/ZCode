@@ -382,6 +382,40 @@ export class SqliteSessionStore
     return sessionRepository.createSession(this.db, input);
   }
 
+  async commitNewSession(
+    input: CreateSessionInput,
+    entries: readonly SessionEntryInfo[],
+  ): Promise<SessionInfo> {
+    this.throwBeforeWrite();
+    this.db.exec("begin immediate");
+    try {
+      if (sessionRepository.getSession(this.db, input.id)) {
+        throw new Error(`Session already exists: ${input.id}`);
+      }
+      const session = sessionRepository.createSession(this.db, input);
+      for (const entry of entries) {
+        if (entry.sessionID !== input.id)
+          throw new Error("Initial session entry belongs to another session");
+        if (this.db.prepare("select 1 from session_entry where id=?").get(entry.id)) {
+          throw new Error(`Initial session entry already exists: ${entry.id}`);
+        }
+        sessionEntryRepository.saveSessionEntry(this.db, entry);
+        if (
+          !this.db
+            .prepare("select 1 from session_entry where id=? and session_id=?")
+            .get(entry.id, input.id)
+        ) {
+          throw new Error(`Session entry not found after write: ${entry.id}`);
+        }
+      }
+      this.db.exec("commit");
+      return session;
+    } catch (error) {
+      this.db.exec("rollback");
+      throw error;
+    }
+  }
+
   async createForkedSessionWithMetadata(
     input: CreateSessionInput,
     metadata: ForkChildSessionMetadata,

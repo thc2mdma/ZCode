@@ -1379,11 +1379,17 @@ async function materializeCreatedSession<T>(
   let snapshotPhaseDurationsMs: SnapshotPhaseDurationsMs | undefined;
   const initialModel = params.model;
   const initialThoughtLevel = params.thoughtLevel;
+  const commitImmediate = !params.importedHistory && record.persistence === "immediate";
+  const startupOptions = commitImmediate ? { deferPersistence: true } : undefined;
   try {
     await runSessionModelConfigMutation(record.app, async () => {
       if (initialModel) {
         const setInitialModelStartedAt = Date.now();
-        await record.app.setModel(formatProtocolModelSelection(initialModel));
+        // 已有结构化档位时连同模型身份持久化；旧客户端可只给身份、再给 thoughtLevel。
+        await record.app.setModel(
+          initialModel.options ? initialModel : formatProtocolModelSelection(initialModel),
+          startupOptions,
+        );
         setInitialModelDurationMs = Date.now() - setInitialModelStartedAt;
         record.stateRevision++;
       }
@@ -1395,7 +1401,7 @@ async function materializeCreatedSession<T>(
         // app 已接管默认模型/思考深度持久化，session/create 会显式传入 thoughtLevel。
         // Workspace Preferences 必须持久化读取：只读 Agent 内存会在重启后丢掉用户上次选择。
         const setInitialThoughtLevelStartedAt = Date.now();
-        await record.app.setThoughtLevel(supportedInitialThoughtLevel);
+        await record.app.setThoughtLevel(supportedInitialThoughtLevel, startupOptions);
         setInitialThoughtLevelDurationMs = Date.now() - setInitialThoughtLevelStartedAt;
         record.stateRevision++;
       } else if (initialThoughtLevel) {
@@ -1430,6 +1436,9 @@ async function materializeCreatedSession<T>(
     const createdSnapshot = createdSnapshotResult.value;
     snapshotPhaseDurationsMs = createdSnapshotResult.phaseDurationsMs;
     snapshotDurationMs = Date.now() - snapshotStartedAt;
+    // immediate 的成功回执可能立刻由另一进程消费。先完成校验与投影，再原子提交
+    // 父行与初始配置；失败可用同一 ID 重试，deferred 草稿仍等首条输入。
+    if (commitImmediate) await record.app.runtime.commitImmediateSession(record.traceContext);
     context.logger?.info("ZCode Protocol session/create completed", {
       durationMs: Date.now() - startedAt,
       event: "zcode_protocol.session_create.completed",
@@ -2971,9 +2980,7 @@ interface LegacyGoalContinuation {
   canContinue: boolean;
 }
 
-function resolveLegacyGoalContinuation(
-  record: ZCodeProtocolSessionRecord,
-): LegacyGoalContinuation {
+function resolveLegacyGoalContinuation(record: ZCodeProtocolSessionRecord): LegacyGoalContinuation {
   const isPlanMode = record.app.runtime.getPlanEnabled?.() ?? record.app.getMode?.() === "plan";
   return { isPlanMode, canContinue: !isPlanMode && !record.activeAbortController };
 }

@@ -687,7 +687,7 @@ export function createSessionFacade(deps: CreateSessionFacadeDeps): SessionFacad
       // 换模型后下一个请求的 context 组成随之变化（context-composition.md §3.4）。
       deps.runtime.markContextCompositionChanged();
       // 配置不是执行历史：首发前选过的模型可能从未用于任何一轮。
-      if (!options?.transient) {
+      if (!options?.transient && !options?.deferPersistence) {
         await persistSessionModelSelection(deps);
       }
       deps.logger.info("Session model updated", {
@@ -704,7 +704,7 @@ export function createSessionFacade(deps: CreateSessionFacadeDeps): SessionFacad
         traceId: deps.traceContext.traceId,
       };
     },
-    setThoughtLevel: async (level) => {
+    setThoughtLevel: async (level, options) => {
       const registryState = currentRegistrySelection();
       if (registryState.owned) {
         const currentSelection = readUserModelSelection(deps);
@@ -729,7 +729,7 @@ export function createSessionFacade(deps: CreateSessionFacadeDeps): SessionFacad
         };
         if (deps.cliDefaultSelection) deps.cliDefaultSelection.set(nextSelection);
         else deps.runtime.setSessionModelSelection(nextSelection);
-        await persistSessionModelSelection(deps);
+        if (!options?.deferPersistence) await persistSessionModelSelection(deps);
         deps.logger.info("Session reasoning effort updated", {
           ...traceContextToLogContext(deps.traceContext),
           event: "session.reasoning_effort.updated",

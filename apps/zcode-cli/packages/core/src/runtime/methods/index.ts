@@ -180,7 +180,7 @@ import { readBackgroundBashOutput } from "./background-bash-output.js";
 import { createEvent } from "./events.js";
 import { appendEvent } from "./events.js";
 import { notifyEventSinks } from "./events.js";
-import { ensureSessionPersisted, isSessionPersisted } from "./events.js";
+import { commitImmediateSession, ensureSessionPersisted, isSessionPersisted } from "./events.js";
 import { buildCompactTimelinePayload } from "./compact-persistence.js";
 import { persistCompactTimeline } from "./compact-persistence.js";
 import { finishCompactTimelineFailure } from "./compact-persistence.js";
@@ -395,6 +395,7 @@ export function installAgentRuntimeMethods(ctor: AgentRuntimeConstructor): void 
   proto.createEvent = createEvent;
   proto.appendEvent = appendEvent;
   proto.notifyEventSinks = notifyEventSinks;
+  proto.commitImmediateSession = commitImmediateSession;
   proto.ensureSessionPersisted = ensureSessionPersisted;
   proto.isSessionPersisted = isSessionPersisted;
   proto.buildCompactTimelinePayload = buildCompactTimelinePayload;
